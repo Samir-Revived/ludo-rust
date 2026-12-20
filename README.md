@@ -67,3 +67,5 @@ docker run --rm -v "$(pwd)":/root/src -w /root/src notfl3/cargo-apk cargo quad-a
 
 Notes: the APK is debug-signed, which is fine for sideloading. For Google Play you need a release keystore and an AAB.
 The game runs in landscape; touch input acts as the mouse (tap the dice, tap a glowing token).
+
+apk https://github.com/Samir-Revived/ludo-rust/actions/runs/50610846085/artifacts/17359742379
