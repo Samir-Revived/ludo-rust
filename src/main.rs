@@ -40,7 +40,10 @@ fn window_conf() -> Conf {
         window_width: 1180,
         window_height: 800,
         high_dpi: true,
-       sample_count: if cfg!(target_os = "android") { 1 } else { 4 },
+        // On Android this value goes straight into eglChooseConfig(EGL_SAMPLES) as "at least N samples".
+        // Many phone GPUs (e.g. Mali) expose no such window config, which makes the app abort at launch.
+        // 0 means "no requirement" and works everywhere.
+        sample_count: if cfg!(target_os = "android") { 0 } else { 4 },
         window_resizable: true,
         ..Default::default()
     }
@@ -952,8 +955,31 @@ enum Screen {
     Results,
 }
 
+static LAST_PANIC: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Simple error screen (drawn in plain screen coordinates). Returns true when "Back to menu" is tapped.
+fn draw_crash(ui: &Ui, msg: &str) -> bool {
+    clear_background(rgb(38, 12, 20));
+    let (sw, sh) = (screen_width(), screen_height());
+    let fs = (sh / 20.0).clamp(14.0, 32.0);
+    ui.text("The game hit an error", 24.0, fs * 1.8, (fs * 1.4) as u16, rgb(255, 120, 120));
+    ui.text("Please send a screenshot of this screen to the developer.", 24.0, fs * 3.2, fs as u16, Color::new(1.0, 1.0, 1.0, 0.8));
+    let per_line = (((sw - 48.0) / (fs * 0.5)) as usize).max(20);
+    let chars: Vec<char> = msg.chars().collect();
+    for (i, chunk) in chars.chunks(per_line).take(12).enumerate() {
+        let line: String = chunk.iter().collect();
+        ui.text(&line, 24.0, fs * (5.0 + i as f32 * 1.25), fs as u16, WHITE);
+    }
+    ui.button(Rect::new(sw / 2.0 - 130.0, sh - 84.0, 260.0, 56.0), "Back to menu", rgb(70, 110, 200), WHITE, 30)
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        *LAST_PANIC.lock().unwrap_or_else(|p| p.into_inner()) = format!("{}", info);
+        prev_hook(info);
+    }));
     rand::srand((macroquad::miniquad::date::now() * 1000.0) as u64);
     let font = load_ttf_font_from_bytes(include_bytes!("../assets/LilitaOne-Regular.ttf")).ok();
     let mut ui = Ui::new(font);
@@ -985,8 +1011,26 @@ async fn main() {
     }
     let substeps: u32 = std::env::var("LUDO_FF").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut frame = 0u32;
+    let mut crash: Option<String> = None;
 
     loop {
+        if let Some(msg) = &crash {
+            // Something panicked: show the error instead of silently closing.
+            set_default_camera();
+            let (mx, my) = mouse_position();
+            ui.mouse = vec2(mx, my);
+            ui.clicked = is_mouse_button_pressed(MouseButton::Left);
+            ui.enabled = true;
+            if draw_crash(&ui, msg) {
+                crash = None;
+                screen = Screen::Menu;
+                game = None;
+            }
+        } else {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if frame == 5 && std::env::var("LUDO_CRASH").is_ok() {
+            panic!("test panic: this is how an error would look");
+        }
         let (sw, sh) = (screen_width(), screen_height());
         let scale = (sw / VW).min(sh / VH);
         let base_view = Rect::new(VW / 2.0 - sw / scale / 2.0, VH / 2.0 - sh / scale / 2.0, sw / scale, sh / scale);
@@ -1078,6 +1122,13 @@ async fn main() {
         }
 
         set_default_camera();
+            }));
+            if result.is_err() {
+                set_default_camera();
+                let text = LAST_PANIC.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                crash = Some(if text.is_empty() { "unknown error".to_string() } else { text });
+            }
+        }
 
         frame += 1;
         if let Some(path) = &shot {
